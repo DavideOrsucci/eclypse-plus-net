@@ -6,6 +6,8 @@ import ast
 import csv
 import random
 
+import numpy as np
+
 from eclypse.network import (
     Network,
     NetworkApplication,
@@ -200,6 +202,10 @@ class _R2DownBetween:
 
 
 def test_simulation_routes_around_a_router_while_it_is_down(tmp_path):
+    # The number of packets per step is random: fix it, whatever the seed of the
+    # test session (pytest-randomly reseeds the generators before every test)
+    random.seed(1)
+    np.random.seed(1)
     net = Network("diamond", update_policies=[_R2DownBetween()])
     for host in ("A", "B"):
         net.add_host(host, cpu=4, ram=4)
@@ -246,10 +252,11 @@ def test_simulation_routes_around_a_router_while_it_is_down(tmp_path):
                 values = ast.literal_eval(",".join(row[6:]))
                 hops.setdefault(int(row[2]), set()).update(values)
 
-    first_hops = {
-        step: {h for h in used if h.startswith("A->")} for step, used in hops.items()
-    }
+    # A step may generate no packets, so compare the links used over the steps
+    # while R2 is down with those used over the other steps
     down = range(5, 9)  # the policies of step k run before its routing
-    assert all(first_hops[k] == {"A->R1"} for k in down)
-    assert all(first_hops[k] == {"A->R2"} for k in first_hops if k not in down)
-    assert not any("R2->B" in hops[k] for k in down)
+    used_down = set().union(*(used for k, used in hops.items() if k in down))
+    used_up = set().union(*(used for k, used in hops.items() if k not in down))
+    assert {h for h in used_down if h.startswith("A->")} == {"A->R1"}
+    assert {h for h in used_up if h.startswith("A->")} == {"A->R2"}
+    assert "R2->B" not in used_down
