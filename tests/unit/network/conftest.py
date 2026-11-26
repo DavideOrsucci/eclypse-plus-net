@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import random
 from typing import TYPE_CHECKING
 
-import numpy as np
 import pytest
 
 from eclypse.network import NetworkApplication
@@ -32,13 +30,6 @@ def net_logger(monkeypatch) -> RecordingLogger:
     recorder = RecordingLogger()
     monkeypatch.setattr("eclypse.graph.asset_graph.logger", recorder)
     return recorder
-
-
-@pytest.fixture
-def seeded():
-    """Seed the random generators used by the extension."""
-    random.seed(1234)
-    np.random.seed(1234)
 
 
 @pytest.fixture

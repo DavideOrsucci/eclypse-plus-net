@@ -6,8 +6,6 @@ import ast
 import csv
 import random
 
-import numpy as np
-
 from eclypse.network import (
     Network,
     NetworkApplication,
@@ -23,7 +21,10 @@ from eclypse.simulation import (
     Simulation,
     SimulationConfig,
 )
-from tests.unit.network._helpers import make_batch
+from tests.unit.network._helpers import (
+    make_batch,
+    seed_generators,
+)
 
 
 def _diamond() -> Network:
@@ -202,10 +203,7 @@ class _R2DownBetween:
 
 
 def test_simulation_routes_around_a_router_while_it_is_down(tmp_path):
-    # The number of packets per step is random: fix it, whatever the seed of the
-    # test session (pytest-randomly reseeds the generators before every test)
-    random.seed(1)
-    np.random.seed(1)
+    seed_generators()
     net = Network("diamond", update_policies=[_R2DownBetween()])
     for host in ("A", "B"):
         net.add_host(host, cpu=4, ram=4)

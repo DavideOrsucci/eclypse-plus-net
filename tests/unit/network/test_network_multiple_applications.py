@@ -5,8 +5,6 @@ from __future__ import annotations
 import ast
 import csv
 
-import pytest
-
 from eclypse.network import (
     Network,
     NetworkApplication,
@@ -19,7 +17,10 @@ from eclypse.simulation import (
     Simulation,
     SimulationConfig,
 )
-from tests.unit.network._helpers import StubPlacement
+from tests.unit.network._helpers import (
+    StubPlacement,
+    seed_generators,
+)
 
 
 def _star() -> Network:
@@ -71,8 +72,8 @@ def test_applications_are_indexed_in_order_of_registration():
 # ---------------------------------------------------------------- routing
 
 
-@pytest.mark.usefixtures("seeded")
 def test_packet_ids_are_unique_across_applications():
+    seed_generators()
     net = _star()
     apps = [_app("app1", "H1", "H2"), _app("app2", "H3", "H4")]
 
@@ -83,8 +84,8 @@ def test_packet_ids_are_unique_across_applications():
     assert len(ids) == len(set(ids))
 
 
-@pytest.mark.usefixtures("seeded")
 def test_one_routing_step_forwards_the_packets_of_every_application():
+    seed_generators()
     net = _star()
     apps = [_app("app1", "H1", "H2"), _app("app2", "H3", "H4")]
     generated = {}
@@ -100,8 +101,8 @@ def test_one_routing_step_forwards_the_packets_of_every_application():
     assert net.step_apps == [0] * generated["app1"] + [1] * generated["app2"]
 
 
-@pytest.mark.usefixtures("seeded")
 def test_packets_are_injected_host_by_host_across_applications():
+    seed_generators()
     net = _star()
     # app1 sends from H2, app2 from H1: H1 comes first in Network.hosts
     apps = [_app("app1", "H2", "H3"), _app("app2", "H1", "H3")]
@@ -114,8 +115,8 @@ def test_packets_are_injected_host_by_host_across_applications():
     assert set(hops[first_h2:]) == {"H2->R"}
 
 
-@pytest.mark.usefixtures("seeded")
 def test_the_routing_clock_advances_once_per_step():
+    seed_generators()
     net = _star()
     apps = [_app("app1", "H1", "H2"), _app("app2", "H3", "H4")]
     routing = RoutingEvent(step_duration_s=0.5)
@@ -139,8 +140,8 @@ def test_the_routing_clock_advances_once_per_step():
 # ---------------------------------------------------------------- metric
 
 
-@pytest.mark.usefixtures("seeded")
 def test_metric_reports_only_the_packets_of_its_application():
+    seed_generators()
     net = _star()
     apps = [_app("app1", "H1", "H2"), _app("app2", "H3", "H4")]
     _step(net, RoutingEvent(), apps)
@@ -156,8 +157,8 @@ def test_metric_reports_only_the_packets_of_its_application():
     assert len(report1["step"]) == len(report1["hop"])
 
 
-@pytest.mark.usefixtures("seeded")
 def test_metric_returns_none_for_an_application_without_packets_in_the_step():
+    seed_generators()
     net = _star()
     busy = _app("busy", "H1", "H2")
     idle = _app("idle", "H3", "H4", rate=0.0)

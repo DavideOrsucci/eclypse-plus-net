@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 import numpy as np
@@ -21,6 +22,18 @@ TX_MS = 1.0
 PROP_MS = 1.0
 PROC_S = 0.0005  # 0.5 ms of processing at the sending node
 PROC_MS = 0.5
+SEED = 1234
+
+
+def seed_generators(seed: int = SEED):
+    """Seed the random generators used by the extension.
+
+    Call it in the body of the test, not in a fixture: pytest-randomly seeds
+    ``random`` and ``numpy.random`` again right before the test runs, so a seed set
+    during the setup of the test would be overwritten.
+    """
+    random.seed(seed)
+    np.random.seed(seed)
 
 
 class RecordingLogger:

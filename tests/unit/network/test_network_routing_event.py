@@ -23,6 +23,7 @@ from tests.unit.network._helpers import (
     TX_MS,
     StubPlacement,
     make_batch,
+    seed_generators,
 )
 
 
@@ -35,8 +36,8 @@ def _run_step(app, placement, infra, routing=None):
 # ---------------------------------------------------------------- end to end
 
 
-@pytest.mark.usefixtures("seeded")
 def test_first_step_injects_the_packets_on_the_source_host(line_network, line_app):
+    seed_generators()
     app, placement = line_app
 
     cols = _run_step(app, placement, line_network)
@@ -48,8 +49,8 @@ def test_first_step_injects_the_packets_on_the_source_host(line_network, line_ap
     assert app.generated is None
 
 
-@pytest.mark.usefixtures("seeded")
 def test_packets_advance_one_hop_per_step_and_are_delivered(line_network, line_app):
+    seed_generators()
     app, placement = line_app
     # A step much longer than a hop: every packet reaches R within the step
     routing = RoutingEvent(step_duration_s=0.1)
@@ -66,10 +67,10 @@ def test_packets_advance_one_hop_per_step_and_are_delivered(line_network, line_a
     assert not set(first) & set(line_network.in_transit.id.tolist())
 
 
-@pytest.mark.usefixtures("seeded")
 def test_forwarding_time_is_the_step_number_times_the_step_duration(
     line_network, line_app
 ):
+    seed_generators()
     app, placement = line_app
     routing = RoutingEvent(step_duration_s=0.25)
 
@@ -79,8 +80,8 @@ def test_forwarding_time_is_the_step_number_times_the_step_duration(
     assert first_arrival == pytest.approx(250.0 + PROC_MS + TX_MS + PROP_MS)
 
 
-@pytest.mark.usefixtures("seeded")
 def test_generated_packets_are_injected_at_the_time_of_the_step(line_network, line_app):
+    seed_generators()
     app, placement = line_app
     line_network.build_routing_tables()
     PacketGenerationEvent()(app, placement, line_network)
@@ -123,8 +124,8 @@ def test_a_packet_is_forwarded_in_the_first_step_after_its_arrival(line_network)
     assert len(line_network.in_transit) == 0
 
 
-@pytest.mark.usefixtures("seeded")
 def test_routing_event_updates_the_link_latencies(line_network, line_app):
+    seed_generators()
     app, placement = line_app
 
     _run_step(app, placement, line_network)
@@ -132,10 +133,10 @@ def test_routing_event_updates_the_link_latencies(line_network, line_app):
     assert all("latency" in data for _, _, data in line_network.edges(data=True))
 
 
-@pytest.mark.usefixtures("seeded")
 def test_packets_of_unplaced_services_are_discarded_and_counted(
     line_network, net_logger
 ):
+    seed_generators()
     app = NetworkApplication("app")
     for service in ("sa", "ghost"):
         app.add_node(service, cpu=1, ram=1)
@@ -156,10 +157,10 @@ def test_packets_of_unplaced_services_are_discarded_and_counted(
     assert warnings[0].endswith("ghost")
 
 
-@pytest.mark.usefixtures("seeded")
 def test_an_application_without_placement_loses_its_packets_with_one_warning(
     line_network, net_logger
 ):
+    seed_generators()
     app = NetworkApplication("app")
     for service in ("s1", "s2", "s3"):
         app.add_node(service, cpu=1, ram=1)
@@ -179,10 +180,10 @@ def test_an_application_without_placement_loses_its_packets_with_one_warning(
     assert warnings[0].endswith("s1, s2, s3")
 
 
-@pytest.mark.usefixtures("seeded")
 def test_services_mapped_to_a_node_outside_the_network_are_unplaced(
     line_network, line_app
 ):
+    seed_generators()
     app, _ = line_app
     placement = StubPlacement({"sa": "A", "sb": "nowhere"})
 
@@ -194,8 +195,8 @@ def test_services_mapped_to_a_node_outside_the_network_are_unplaced(
     assert line_network.unplaced_packets == generated
 
 
-@pytest.mark.usefixtures("seeded")
 def test_placed_flows_are_injected_while_unplaced_ones_are_counted(line_network):
+    seed_generators()
     app = NetworkApplication("app")
     for service in ("sa", "sb", "ghost"):
         app.add_node(service, cpu=1, ram=1)
@@ -215,8 +216,8 @@ def test_placed_flows_are_injected_while_unplaced_ones_are_counted(line_network)
     assert len(line_network.step_columns["packet_id"]) == generated - to_ghost
 
 
-@pytest.mark.usefixtures("seeded")
 def test_services_on_the_same_host_exchange_packets_locally(line_network, line_app):
+    seed_generators()
     app, _ = line_app
     placement = StubPlacement({"sa": "A", "sb": "A"})
 
@@ -231,10 +232,10 @@ def test_services_on_the_same_host_exchange_packets_locally(line_network, line_a
     assert len(line_network.in_transit) == 0
 
 
-@pytest.mark.usefixtures("seeded")
 def test_packets_generated_on_a_router_are_discarded_with_a_warning(
     line_network, line_app, net_logger
 ):
+    seed_generators()
     app, _ = line_app
     placement = StubPlacement({"sa": "R", "sb": "B"})
 
@@ -248,8 +249,8 @@ def test_packets_generated_on_a_router_are_discarded_with_a_warning(
     assert any("HostOnlyStrategy" in m for m in net_logger.messages("warning"))
 
 
-@pytest.mark.usefixtures("seeded")
 def test_injected_packets_are_ordered_by_source_host():
+    seed_generators()
     infra = Network("n")
     for host in ("H1", "H2"):
         infra.add_host(host)
@@ -397,8 +398,8 @@ def test_metric_returns_none_without_telemetry(line_network, line_app):
     assert RoutingMetric()(app, placement, line_network) is None
 
 
-@pytest.mark.usefixtures("seeded")
 def test_metric_reports_the_columns_of_the_step(line_network, line_app):
+    seed_generators()
     app, placement = line_app
     _run_step(app, placement, line_network)
 
@@ -411,8 +412,8 @@ def test_metric_reports_the_columns_of_the_step(line_network, line_app):
         assert report[name] is line_network.step_columns[name]
 
 
-@pytest.mark.usefixtures("seeded")
 def test_metric_reports_of_previous_steps_stay_valid(line_network, line_app):
+    seed_generators()
     app, placement = line_app
     _run_step(app, placement, line_network)
     report = RoutingMetric()(app, placement, line_network)
