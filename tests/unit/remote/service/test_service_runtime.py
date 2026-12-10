@@ -9,6 +9,7 @@ from datetime import (
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from eclypse.remote.communication.mpi.requests import (
@@ -18,7 +19,6 @@ from eclypse.remote.communication.mpi.requests import (
 )
 from eclypse.remote.communication.request import (
     EclypseRequest,
-    RouteNotFoundError,
 )
 from eclypse.remote.node.ops_thread import RemoteOpsThread
 from eclypse.remote.service.rest import RESTService
@@ -185,13 +185,48 @@ def test_service_guard_properties_and_basic_accessors(dummy_logger):
     assert service.deployed is False
 
 
+def test_service_monitor_pushes_plain_values_to_the_simulator():
+    pushes: list[tuple[Any, ...]] = []
+    manager = SimpleNamespace(
+        monitor=SimpleNamespace(remote=lambda *args: pushes.append(args))
+    )
+    service = ScriptedService("worker", [1])
+    service.application_id = "shop"
+
+    with pytest.raises(RuntimeError, match="not deployed on any node"):
+        service.monitor(loss=0.5)
+
+    service.attach_node(
+        SimpleNamespace(
+            id="edge-a",
+            manager_actor_name="edge-cloud/manager",
+            get_actor={"edge-cloud/manager": manager}.__getitem__,
+        )
+    )
+    service.monitor(loss=np.float32(0.5), shape=(1, 2), tags={"b"})
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        service.monitor(loss=object())
+    service.monitor(node_id="spoofed")
+
+    assert service.monitor_count == 2
+    assert [(app, sid, n) for app, sid, n, *_ in pushes] == [
+        ("shop", "worker", 1),
+        ("shop", "worker", 2),
+    ]
+    assert pushes[0][3] <= pushes[1][3]
+    assert [values for *_, values in pushes] == [
+        {"loss": 0.5, "shape": [1, 2], "tags": ["b"], "node_id": "edge-a"},
+        {"node_id": "edge-a"},
+    ]
+
+
 @pytest.mark.asyncio
-async def test_service_run_handles_missing_routes_and_stored_steps(dummy_logger):
+async def test_service_run_stores_nonempty_steps(dummy_logger):
     node = _make_node(dummy_logger)
 
     service = ScriptedService(
         "worker",
-        [RouteNotFoundError("catalog"), None, 7],
+        [None, 7],
         store_step=True,
     )
     service.attach_node(node)
@@ -199,13 +234,22 @@ async def test_service_run_handles_missing_routes_and_stored_steps(dummy_logger)
 
     await service.run()
 
-    assert service.step_count == 3
+    assert service.step_count == 2
     assert list(service._step_queue) == [7]
-    assert any(
-        "route to catalog was not found" in record[1][0]
-        for record in dummy_logger.records
-        if record[0] == "warning"
-    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [RuntimeError("step failed"), ValueError("invalid step")]
+)
+async def test_service_run_propagates_step_errors(error):
+    service = ScriptedService("worker", [error], store_step=True)
+    service._running = True
+    with pytest.raises(type(error)) as caught:
+        await service.run()
+    assert caught.value is error
+    assert service.step_count == 1
+    assert list(service._step_queue) == []
 
 
 def test_service_deploy_start_stop_and_undeploy_flow(monkeypatch, dummy_logger):
