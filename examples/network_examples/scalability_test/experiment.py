@@ -3,6 +3,13 @@
 The module does not depend on Ray: :func:`run_trial` receives the configuration of the
 trial and the folder where ECLYPSE writes its outputs, and returns the metrics of the
 trial as a dictionary.
+
+The load of a trial is set by ``load``, the offered utilization of the most loaded
+link: the rate of the flows is chosen so that, along the minimum-cost paths used by the
+forwarding tables, the busiest link receives ``load`` times the packets it can transmit
+in a step. Queues can be sized per link from the bandwidth (``queue_margin``), so that
+each queue holds the packets its link transmits in a step: the packets of a step reach
+a link together, at the start of the step.
 """
 
 from __future__ import annotations
@@ -10,10 +17,13 @@ from __future__ import annotations
 import math
 import random
 import time
+from collections import Counter
+from itertools import compress, pairwise
 from typing import TYPE_CHECKING
 
 import networkx as nx
 import numpy as np
+import rustworkx as rx  # type: ignore
 
 from eclypse.builders.network import (
     get_network_internet_as,
@@ -26,6 +36,7 @@ from eclypse.network import (
     RoutingEvent,
     RoutingMetric,
 )
+from eclypse.network.paths import to_rustworkx
 from eclypse.placement.strategies import StaticStrategy
 from eclypse.simulation import (
     Simulation,
@@ -40,6 +51,11 @@ if TYPE_CHECKING:
 
 TOPOLOGIES = ("internet_as", "scale_free", "random")
 """Topologies supported by :func:`build_network`."""
+
+BITS_PER_BYTE = 8
+MBPS_TO_BPS = 1e6
+HIGH_UTILIZATION = 0.9
+"""Measured utilization above which a link counts as nearly saturated."""
 
 
 def build_network(config: dict) -> Network:
@@ -58,7 +74,7 @@ def build_network(config: dict) -> Network:
         ValueError: If the topology is not one of :data:`TOPOLOGIES`.
     """
     topology, n, seed = config["topology"], config["routers"], config["seed"]
-    queue = config["max_queue_size"]
+    queue = config.get("max_queue_size", 100)
     if topology == "internet_as":
         return get_network_internet_as(n, max_queue_size=queue, seed=seed)
     if topology == "scale_free":
@@ -80,20 +96,115 @@ def reachable_hosts(net: Network) -> list[str]:
     return [h for h in net.hosts if h in largest]
 
 
+def packets_per_step_capacity(attrs: dict, config: dict) -> float:
+    """Return the packets that a link can transmit in one step.
+
+    Args:
+        attrs (dict): The attributes of the link (``bandwidth_mbps``).
+        config (dict): The trial configuration. It uses ``step_duration_s`` and
+            ``packet_size_bytes``.
+
+    Returns:
+        float: The bandwidth of the link times the duration of a step, in packets.
+    """
+    bits = attrs["bandwidth_mbps"] * MBPS_TO_BPS * config["step_duration_s"]
+    return bits / (config["packet_size_bytes"] * BITS_PER_BYTE)
+
+
+def size_queues(net: Network, config: dict):
+    """Size the queue of every link from its bandwidth.
+
+    Each queue holds ``queue_margin`` times the packets that its link transmits in
+    a step (at least one packet). The packets of a step reach a link together, at
+    the start of the step, so a smaller queue drops packets that the link would
+    transmit within the step. Does nothing if ``queue_margin`` is not in the
+    configuration, so the single ``max_queue_size`` of the builders is kept.
+
+    Args:
+        net (Network): The network.
+        config (dict): The trial configuration. It uses ``queue_margin``,
+            ``step_duration_s`` and ``packet_size_bytes``.
+    """
+    margin = config.get("queue_margin")
+    if margin is None:
+        return
+    for _, _, attrs in net.edges(data=True):
+        capacity = packets_per_step_capacity(attrs, config)
+        attrs["max_queue_size"] = max(1, math.ceil(margin * capacity))
+
+
+def choose_flows(hosts: list[str], config: dict) -> list[tuple[str, str]]:
+    """Choose ``flows`` distinct random pairs of hosts.
+
+    Args:
+        hosts (list[str]): The hosts that can exchange traffic.
+        config (dict): The trial configuration. It uses ``flows`` and ``seed``.
+
+    Returns:
+        list[tuple[str, str]]: The (source, destination) pairs, in the order they
+            were drawn. The same seed gives the same pairs at every load.
+    """
+    n_flows = min(config["flows"], len(hosts) * (len(hosts) - 1))
+    rng = random.Random(config["seed"])
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    while len(pairs) < n_flows:
+        src, dst = rng.sample(hosts, 2)
+        if (src, dst) not in seen:
+            seen.add((src, dst))
+            pairs.append((src, dst))
+    return pairs
+
+
+def flows_per_link(
+    net: Network, pairs: list[tuple[str, str]]
+) -> Counter[tuple[str, str]]:
+    """Count the flows that cross each link along their minimum-cost path.
+
+    Paths are computed as in the forwarding tables: Dijkstra on the ``cost``
+    attribute of the links (inverse of the bandwidth). Equal-cost paths may be
+    broken differently, so the measured utilization is reported as well.
+
+    Args:
+        net (Network): The network.
+        pairs (list[tuple[str, str]]): The (source, destination) of every flow.
+
+    Returns:
+        Counter[tuple[str, str]]: The number of flows on each link ``(u, v)``.
+    """
+    rx_graph, node_to_rx, rx_to_node = to_rustworkx(net)
+    by_source: dict[str, list[str]] = {}
+    for src, dst in pairs:
+        by_source.setdefault(src, []).append(dst)
+    counts: Counter[tuple[str, str]] = Counter()
+    for src, destinations in by_source.items():
+        paths = rx.dijkstra_shortest_paths(rx_graph, node_to_rx[src], weight_fn=float)
+        for dst in destinations:
+            path = [rx_to_node[i] for i in paths[node_to_rx[dst]]]
+            counts.update(pairwise(path))
+    return counts
+
+
 def build_application(net: Network, hosts: list[str], config: dict):
     """Create one service per host and ``flows`` random flows between them.
 
-    The ``packets_per_step`` packets of a step are split evenly among the flows.
+    All the flows have the same rate. With ``load``, the rate is chosen so that the
+    most loaded link receives ``load`` times the packets it can transmit in a step;
+    otherwise the ``packets_per_step`` packets of a step are split evenly among the
+    flows.
 
     Args:
         net (Network): The network.
         hosts (list[str]): The hosts that can exchange traffic.
-        config (dict): The trial configuration. It uses ``flows``,
-            ``packets_per_step``, ``packet_size_bytes`` and ``seed``.
+        config (dict): The trial configuration. It uses ``flows``, ``load`` (or
+            ``packets_per_step``), ``packet_size_bytes``, ``step_duration_s`` and
+            ``seed``.
 
     Returns:
-        tuple[NetworkApplication, dict[str, str]]: The application and the
-            placement of its services.
+        tuple[NetworkApplication, dict[str, str], dict]: The application, the
+            placement of its services, and the offered traffic: rate per flow,
+            packets per step, offered utilization of the links and the flows on
+            each link.
     """
     app = NetworkApplication(f"App_{net.id}")
     mapping = {}
@@ -101,19 +212,37 @@ def build_application(net: Network, hosts: list[str], config: dict):
         app.add_node(f"svc_{host}", cpu=1, ram=1)
         mapping[f"svc_{host}"] = host
 
-    n_flows = min(config["flows"], len(hosts) * (len(hosts) - 1))
-    rate = config["packets_per_step"] / n_flows
-    rng = random.Random(config["seed"])
-    while app.number_of_edges() < n_flows:
-        src, dst = rng.sample(hosts, 2)
-        if not app.has_edge(f"svc_{src}", f"svc_{dst}"):
-            app.add_edge(
-                f"svc_{src}",
-                f"svc_{dst}",
-                packet_size_bytes=config["packet_size_bytes"],
-                avg_packets_per_step=rate,
-            )
-    return app, mapping
+    pairs = choose_flows(hosts, config)
+    on_link = flows_per_link(net, pairs)
+    capacity = {
+        (u, v): packets_per_step_capacity(net.edges[u, v], config) for u, v in on_link
+    }
+    # Offered utilization of each loaded link for a rate of one packet per step
+    per_unit = {link: n / capacity[link] for link, n in on_link.items()}
+    if config.get("load") is not None:
+        rate = config["load"] / max(per_unit.values())
+    else:
+        rate = config["packets_per_step"] / len(pairs)
+
+    for src, dst in pairs:
+        app.add_edge(
+            f"svc_{src}",
+            f"svc_{dst}",
+            packet_size_bytes=config["packet_size_bytes"],
+            avg_packets_per_step=rate,
+        )
+
+    offered = {link: rate * u for link, u in per_unit.items()}
+    busiest = max(offered, key=offered.get)
+    host_set = set(net.hosts)
+    traffic = {
+        "rate": rate,
+        "packets_per_step": rate * len(pairs),
+        "offered": offered,
+        "on_link": on_link,
+        "busiest_is_access": busiest[0] in host_set or busiest[1] in host_set,
+    }
+    return app, mapping, traffic
 
 
 class CountingGeneration(PacketGenerationEvent):
@@ -132,20 +261,38 @@ class CountingGeneration(PacketGenerationEvent):
 
 
 class TimedRouting(RoutingEvent):
-    """Routing event that measures its duration and the hops it simulates."""
+    """Routing event that measures its duration, its hops and the link traffic.
 
-    def __init__(self, step_duration_s: float):
+    The packets accepted by each link are counted from the per-hop telemetry of the
+    step, after the first ``warmup_steps`` steps (while the first packets are still
+    reaching the links far from their source). The counting is timed apart, so the
+    routing time is not affected.
+    """
+
+    def __init__(self, step_duration_s: float, warmup_steps: int = 0):
         """Initialize the event with empty measurements."""
         super().__init__(step_duration_s=step_duration_s)
         self.durations: list[float] = []
         self.hops: list[int] = []
+        self.warmup_steps = warmup_steps
+        self.accepted: Counter[str] = Counter()
+        self.measured_steps = 0
+        self.measure_time = 0.0
 
     def route(self, applications, infra, step=None):
-        """Forward the packets of the step and record time and hops."""
+        """Forward the packets of the step and record time, hops and link traffic."""
         start = time.perf_counter()
         super().route(applications, infra, step)
         self.durations.append(time.perf_counter() - start)
-        self.hops.append(len(infra.step_columns["hop"]))
+        columns = infra.step_columns
+        self.hops.append(len(columns["hop"]))
+
+        if len(self.durations) > self.warmup_steps:
+            start = time.perf_counter()
+            kept = (not dropped for dropped in columns["dropped"])
+            self.accepted.update(compress(columns["hop"], kept))
+            self.measured_steps += 1
+            self.measure_time += time.perf_counter() - start
 
 
 def record_deliveries(net: Network, step_duration_s: float) -> dict[str, list]:
@@ -193,12 +340,13 @@ def run_trial(config: dict, output_dir: Path) -> dict:
 
     start = time.perf_counter()
     net = build_network(config)
+    size_queues(net, config)
     hosts = reachable_hosts(net)
-    app, mapping = build_application(net, hosts, config)
+    app, mapping, traffic = build_application(net, hosts, config)
     build_time = time.perf_counter() - start
 
     generation = CountingGeneration()
-    routing = TimedRouting(config["step_duration_s"])
+    routing = TimedRouting(config["step_duration_s"], config.get("warmup_steps", 0))
     events = [generation, routing]
     if config.get("telemetry", False):
         events.append(RoutingMetric())
@@ -218,7 +366,8 @@ def run_trial(config: dict, output_dir: Path) -> dict:
     start = time.perf_counter()
     sim.start()
     sim.wait()
-    sim_time = time.perf_counter() - start
+    # The counting of the link traffic is not part of the simulation
+    sim_time = time.perf_counter() - start - routing.measure_time
 
     latency = (
         np.concatenate(deliveries["latency_ms"])
@@ -237,6 +386,24 @@ def run_trial(config: dict, output_dir: Path) -> dict:
     def stat(values: np.ndarray, fn) -> float:
         return float(fn(values)) if len(values) else float("nan")
 
+    # Utilization of the links that carry flows: offered (from the flow rates) and
+    # measured (packets accepted per step, over the steps after the warm-up)
+    loaded = list(traffic["offered"])
+    offered = np.array([traffic["offered"][link] for link in loaded])
+    steps = routing.measured_steps
+    measured = np.array(
+        [
+            routing.accepted[f"{u}->{v}"]
+            / (steps * packets_per_step_capacity(net.edges[u, v], config))
+            if steps
+            else np.nan
+            for u, v in loaded
+        ]
+    )
+    queues = [
+        attrs.get("max_queue_size", np.inf) for _, _, attrs in net.edges(data=True)
+    ]
+
     return {
         # Network
         "n_routers": len(net.routers),
@@ -246,11 +413,22 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         "max_router_degree": int(np.max(router_degrees)),
         "reachable_host_share": len(hosts) / len(net.hosts),
         "n_flows": app.number_of_edges(),
+        "queue_min": float(np.min(queues)),
+        "queue_max": float(np.max(queues)),
+        # Offered traffic
+        "rate_per_flow": traffic["rate"],
+        "offered_packets_per_step": traffic["packets_per_step"],
+        "offered_util_max": stat(offered, np.max),
+        "offered_util_mean": stat(offered, np.mean),
+        "busiest_is_access": traffic["busiest_is_access"],
+        "loaded_links": len(loaded),
+        "max_flows_per_link": max(traffic["on_link"].values(), default=0),
         # Execution time
         "build_time_s": build_time,
         "sim_time_s": sim_time,
         "routing_time_s": sum(routing.durations),
         "routing_first_step_s": routing.durations[0] if routing.durations else 0.0,
+        "measure_time_s": routing.measure_time,
         "hops": sum(routing.hops),
         "hops_per_s": hops_rest / routing_rest if routing_rest > 0 else float("nan"),
         # Packets
@@ -266,4 +444,11 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         "latency_p50_ms": stat(latency, np.median),
         "latency_p95_ms": stat(latency, lambda v: np.percentile(v, 95)),
         "path_hops_mean": stat(path_hops, np.mean),
+        # Measured utilization of the loaded links
+        "util_max": stat(measured, np.nanmax),
+        "util_mean": stat(measured, np.nanmean),
+        "util_p95": stat(measured, lambda v: np.nanpercentile(v, 95)),
+        "links_above_90": float(np.mean(measured > HIGH_UTILIZATION))
+        if len(measured)
+        else 0.0,
     }

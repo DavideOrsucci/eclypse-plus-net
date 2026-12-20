@@ -11,16 +11,24 @@ search_space = {
     # Varied parameters
     "topology": tune.grid_search(["internet_as", "scale_free", "random"]),
     "routers": tune.grid_search([128, 256, 512]),
-    "packets_per_step": tune.grid_search([100, 500, 1000, 2000]),
-    "seed": tune.grid_search([3997, 151195, 300425]),
-    # Traffic: `flows` random host pairs share `packets_per_step` packets per step
-    "flows": 100,
+    # Offered utilization of the most loaded link: the rate of the flows is chosen
+    # so that this link receives `load` times the packets it can transmit in a step
+    "load": tune.grid_search([0.25, 0.5, 0.75, 0.9, 1.0, 1.2]),
+    "seed": tune.grid_search(
+        [3997, 151195, 300425, 42, 1234, 2718, 31415, 57721, 141421, 161803]
+    ),
+    # Traffic: `flows` random host pairs, all with the same rate (set by `load`)
+    "flows": 1000,
     "packet_size_bytes": 1500,
     # Simulation: `steps` steps of `step_duration_s` seconds
     "steps": 100,
     "step_duration_s": 0.01,
+    # Steps excluded from the measured link utilization, while the first packets
+    # are still reaching the links far from their source
+    "warmup_steps": 10,
     # Network
-    "max_queue_size": 100,
+    # Each queue holds `queue_margin` times the packets its link transmits in a step
+    "queue_margin": 1.5,
     "ba_m": 2,  # links of each new router in the Barabasi-Albert model
     "er_degree_factor": 1.5,  # Erdos-Renyi p = er_degree_factor * ln(n) / n
     # Whether to also write the per-hop telemetry of RoutingMetric (large files)

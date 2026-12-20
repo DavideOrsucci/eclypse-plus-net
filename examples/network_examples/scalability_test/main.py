@@ -73,13 +73,14 @@ def run_smoke():
     """Run one small trial per topology, without Ray, to check the setup."""
     config = {
         "routers": 64,
-        "packets_per_step": 100,
+        "load": 0.5,
         "seed": 1,
-        "flows": 20,
+        "flows": 50,
         "packet_size_bytes": 1500,
         "steps": 20,
         "step_duration_s": 0.01,
-        "max_queue_size": 100,
+        "warmup_steps": 5,
+        "queue_margin": 1.5,
         "ba_m": 2,
         "er_degree_factor": 1.5,
         "telemetry": False,
@@ -90,7 +91,9 @@ def run_smoke():
             print(
                 f"{topology:>11}: {metrics['n_routers']} routers, "
                 f"{metrics['n_hosts']} hosts, {metrics['sim_time_s']:.2f} s, "
-                f"{metrics['delivered']}/{metrics['generated']} packets delivered"
+                f"{metrics['delivered']}/{metrics['generated']} packets delivered, "
+                f"utilization offered {metrics['offered_util_max']:.2f} / "
+                f"measured {metrics['util_max']:.2f} (max)"
             )
 
 
