@@ -43,10 +43,13 @@ from scenario import TOPOLOGIES
 
 from eclypse.utils.defaults import get_default_sim_path
 
+SEEDS = [3997, 151195, 300425, 42, 1234, 2718, 31415, 57721, 141421, 161803]
+"""Seeds of the scenarios: the same ten seeds as the scalability test."""
+
 GRID = {
     "topology": list(TOPOLOGIES),
     "routers": [64, 128, 256, 512],
-    "seed": [3997, 151195, 300425],
+    "seed": SEEDS,
 }
 """Varied parameters of the comparison suite: every combination is one scenario,
 simulated in both modes."""
@@ -91,7 +94,7 @@ STRESS_GRID = {
     "topology": ["scale_free"],
     "routers": [64, 128, 256, 512],
     "packets_per_step": [10, 100, 500, 1000, 2000],
-    "seed": [3997],
+    "seed": SEEDS,
 }
 """Varied parameters of the stress suite. Barabasi-Albert networks are connected by
 construction and keep the same mean degree at every size, so the size of the network

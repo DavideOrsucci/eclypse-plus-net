@@ -8,6 +8,10 @@ extension, on the same scenarios. Two suites of scenarios are available:
 - **stress**: one topology, four sizes and five loads, on a static network without
   update policies (see [The stress suite](#the-stress-suite)).
 
+Both suites use ten seeds, the same as the scalability test (`SEEDS` in `main.py`): the
+comparison suite has 120 scenarios (240 simulations), the stress suite 200 scenarios
+(400 simulations).
+
 | File | Content |
 |---|---|
 | `scenario.py` | Network, application and update policies of a scenario, and their copies for base ECLYPSE |
@@ -80,10 +84,10 @@ network and on the load.
 | `topology` | `scale_free`: connected by construction, with the same mean degree at every size |
 | `routers` | 64, 128, 256, 512 |
 | `packets_per_step` | 10, 100, 500, 1000, 2000 |
-| `seed` | 3997 |
+| `seed` | the ten seeds of `SEEDS` |
 
 The other parameters are those of the comparison suite (`STRESS_GRID` and
-`STRESS_FIXED` in `main.py`): 20 scenarios, 40 simulations.
+`STRESS_FIXED` in `main.py`): 200 scenarios, 400 simulations.
 
 On a static network base ECLYPSE computes the paths of the application links at the
 first step and then reuses them, while ECLYPSE+NET writes the `latency` of the links at
