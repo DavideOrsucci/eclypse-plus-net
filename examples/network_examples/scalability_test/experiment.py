@@ -10,13 +10,20 @@ forwarding tables, the busiest link receives ``load`` times the packets it can t
 in a step. Queues can be sized per link from the bandwidth (``queue_margin``), so that
 each queue holds the packets its link transmits in a step: the packets of a step reach
 a link together, at the start of the step.
+
+With ``telemetry``, the trial also registers ``RoutingMetric``, which reports one row
+per hop, and measures what it costs: the time spent in the metric itself and the size
+of the files written by ECLYPSE. The cost of writing the files is the difference in
+execution time with the same trial run without telemetry.
 """
 
 from __future__ import annotations
 
 import math
 import random
+import shutil
 import time
+from pathlib import Path
 from collections import Counter
 from itertools import compress, pairwise
 from typing import TYPE_CHECKING
@@ -38,14 +45,13 @@ from eclypse.network import (
 )
 from eclypse.network.paths import to_rustworkx
 from eclypse.placement.strategies import StaticStrategy
+from eclypse.report.metrics import application
 from eclypse.simulation import (
     Simulation,
     SimulationConfig,
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from eclypse.network import Network
 
 
@@ -324,6 +330,50 @@ def record_deliveries(net: Network, step_duration_s: float) -> dict[str, list]:
     return record
 
 
+@application(name="traffic_routing", activates_on="step")
+class TimedRoutingMetric:
+    """``RoutingMetric`` that also measures the time it takes and the rows it reports.
+
+    The measurements are accumulated in ``stats`` (``metric_time``, ``rows``), passed
+    by the caller since ECLYPSE wraps the instance of the metric. Writing the rows to
+    files is done later by the reporters of ECLYPSE and is not included.
+    """
+
+    def __init__(self, stats: dict):
+        """Wrap a ``RoutingMetric`` and keep a reference to the shared counters."""
+        self.metric = RoutingMetric()
+        self.stats = stats
+
+    def __call__(self, app, placement, infra, **kwargs):
+        """Collect the telemetry of the step and record time and rows."""
+        start = time.perf_counter()
+        rows = self.metric(app, placement, infra, **kwargs)
+        self.stats["metric_time"] += time.perf_counter() - start
+        if rows:
+            self.stats["rows"] += len(rows["hop"])
+        return rows
+
+
+def telemetry_format(config: dict) -> str | None:
+    """Return the report format of the telemetry, or None if it is disabled.
+
+    ``telemetry`` may be False (no telemetry), True (the default format of ECLYPSE,
+    CSV) or the name of a format (``"csv"`` or ``"json"``). The Parquet reporter of
+    ECLYPSE does not accept the rows of ``RoutingMetric``, one list per column.
+    """
+    value = config.get("telemetry", False)
+    if not value:
+        return None
+    return value if isinstance(value, str) else "csv"
+
+
+def folder_size(path: Path) -> int:
+    """Return the total size in bytes of the files below ``path``."""
+    if not path.exists():
+        return 0
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
 def run_trial(config: dict, output_dir: Path) -> dict:
     """Run one simulation and return its metrics.
 
@@ -348,8 +398,10 @@ def run_trial(config: dict, output_dir: Path) -> dict:
     generation = CountingGeneration()
     routing = TimedRouting(config["step_duration_s"], config.get("warmup_steps", 0))
     events = [generation, routing]
-    if config.get("telemetry", False):
-        events.append(RoutingMetric())
+    report_format = telemetry_format(config)
+    telemetry = {"metric_time": 0.0, "rows": 0}
+    if report_format is not None:
+        events.append(TimedRoutingMetric(telemetry))
     deliveries = record_deliveries(net, config["step_duration_s"])
 
     sim_config = SimulationConfig(
@@ -360,6 +412,7 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         include_default_metrics=False,
         log_level="ERROR",
         remote=False,
+        report_format=report_format,
     )
     sim = Simulation(net, simulation_config=sim_config)
     sim.register(app, placement_strategy=StaticStrategy(mapping))
@@ -368,6 +421,13 @@ def run_trial(config: dict, output_dir: Path) -> dict:
     sim.wait()
     # The counting of the link traffic is not part of the simulation
     sim_time = time.perf_counter() - start - routing.measure_time
+    # Size of the reports written by ECLYPSE; they can be deleted, since the
+    # telemetry of a heavy trial takes hundreds of megabytes
+    # ECLYPSE may write to a new folder if `output_dir` exists: use the one it chose
+    report_dir = Path(sim_config.path)
+    report_bytes = folder_size(report_dir)
+    if not config.get("keep_reports", True):
+        shutil.rmtree(report_dir, ignore_errors=True)
 
     latency = (
         np.concatenate(deliveries["latency_ms"])
@@ -429,6 +489,11 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         "routing_time_s": sum(routing.durations),
         "routing_first_step_s": routing.durations[0] if routing.durations else 0.0,
         "measure_time_s": routing.measure_time,
+        # Telemetry (RoutingMetric), if enabled
+        "telemetry_format": report_format or "none",
+        "metric_time_s": telemetry["metric_time"],
+        "telemetry_rows": telemetry["rows"],
+        "report_mb": report_bytes / 1e6,
         "hops": sum(routing.hops),
         "hops_per_s": hops_rest / routing_rest if routing_rest > 0 else float("nan"),
         # Packets

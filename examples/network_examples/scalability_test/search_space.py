@@ -34,3 +34,19 @@ search_space = {
     # Whether to also write the per-hop telemetry of RoutingMetric (large files)
     "telemetry": False,
 }
+
+
+# Cost of the telemetry (`main.py --suite telemetry`): a subset of the grid, each trial
+# run without telemetry and with the telemetry written as JSON. The difference in
+# execution time with the trial without telemetry is the cost of `RoutingMetric` and
+# of writing its rows. The reports are deleted after measuring
+# their size, since a heavy trial writes hundreds of megabytes.
+telemetry_space = {
+    **search_space,
+    "topology": "scale_free",
+    "routers": tune.grid_search([128, 256, 512]),
+    "load": tune.grid_search([0.25, 0.75, 1.2]),
+    "seed": tune.grid_search([3997, 151195, 300425, 42, 1234]),
+    "telemetry": tune.grid_search([False, "json"]),
+    "keep_reports": False,
+}

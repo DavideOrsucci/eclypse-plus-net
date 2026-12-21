@@ -13,6 +13,7 @@ the cores of a machine or on a Ray cluster.
 | `main.py` | Runs the grid with Ray Tune and saves `results.csv` |
 | `merge_results.py` | Rebuilds `results.csv` from the trial folders, e.g. after an interrupted run |
 | `analyse.ipynb` | Charts of the results |
+| `analyse_telemetry.ipynb` | Cost of the per-hop telemetry (`--suite telemetry`) |
 
 ## Running
 
@@ -25,14 +26,18 @@ uv add --group bench "ray[tune]>=2.59.0"
 Then, from this folder:
 
 ```bash
-uv run python main.py --smoke          # quick check, without Ray
-uv run python main.py                  # whole grid on a local Ray instance
-uv run python main.py --address auto   # whole grid on an existing Ray cluster
+uv run python main.py --smoke             # quick check, without Ray
+uv run python main.py                     # whole grid on a local Ray instance
+uv run python main.py --address auto      # whole grid on an existing Ray cluster
+uv run python main.py --suite telemetry --max-concurrent 3   # cost of the telemetry
 ```
 
-Options: `--cpus-per-trial` (CPUs reserved for each trial, default 1), `--storage`
-(where Ray Tune stores the experiment, default `~/eclypse-sim/ray`) and `--name`
-(experiment name, default `network_grid`).
+Options: `--cpus-per-trial` (CPUs reserved for each trial, default 1),
+`--max-concurrent` (maximum number of trials running together, default no limit beyond
+the CPUs), `--storage`
+(where Ray Tune stores the experiment, default `~/eclypse-sim/ray`), `--suite` (`grid`
+or `telemetry`) and `--name` (experiment name, default `network_grid` or
+`network_telemetry`).
 
 ## Load and queues
 
@@ -92,7 +97,31 @@ The metrics of a trial are:
   utilization stays close to 1, and the excess traffic is dropped.
 
 The per-hop telemetry of `RoutingMetric` is not written by default, since it produces
-one row per hop; set `"telemetry": True` in `search_space.py` to write it.
+one row per hop; set `"telemetry"` in `search_space.py` to `True` (CSV) or to a format
+(`"csv"`, `"json"`) to write it. With the telemetry, the results also have
+`telemetry_format`, `metric_time_s` (time spent in `RoutingMetric`), `telemetry_rows`
+and `report_mb` (size of the files written by ECLYPSE); with `"keep_reports": False`
+the files are deleted after measuring their size.
+
+## Cost of the telemetry
+
+`main.py --suite telemetry` runs a subset of the grid (`telemetry_space` in
+`search_space.py`: Barabási–Albert, 128, 256 and 512 routers, loads 0.25, 0.75 and
+1.2, five seeds) without telemetry and with the telemetry written as JSON: 90 trials,
+saved in `~/eclypse-sim/ray/network_telemetry/results.csv` and analysed in
+`analyse_telemetry.ipynb`. The time spent in `RoutingMetric` is measured directly;
+the time spent writing its rows, done by the asynchronous reporters of ECLYPSE, is the
+difference in execution time with the same trial without telemetry. At 512 routers
+and load 1.2 a trial reports about 8 million rows, about 770 MB of files, so the
+reports are deleted after measuring their size. A trial with the JSON telemetry at 512
+routers takes up to about 3 GB of memory while the reporter of ECLYPSE writes its
+rows: limit the trials running together with `--max-concurrent` (for example 3 on a
+machine with 12 GB), which also keeps the writes of different trials from slowing each
+other down.
+
+ECLYPSE writes the rows of `RoutingMetric` (one list per column) as one line per column
+and per step; its Parquet reporter does not accept them, so the suite uses JSON (CSV
+can be chosen with `"telemetry": "csv"`).
 
 ## Step duration and latency
 

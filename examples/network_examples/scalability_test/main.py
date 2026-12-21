@@ -7,9 +7,10 @@ experiment folder.
 
 Usage::
 
-    python main.py                   # local Ray instance, all the cores
-    python main.py --address auto    # existing Ray cluster
-    python main.py --smoke           # one small trial per topology, without Ray
+    python main.py                     # local Ray instance, all the cores
+    python main.py --address auto      # existing Ray cluster
+    python main.py --suite telemetry --max-concurrent 3   # cost of the telemetry
+    python main.py --smoke             # small trials without Ray, to check the setup
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ from experiment import (
 from eclypse.utils.defaults import get_default_sim_path
 
 HERE = Path(__file__).resolve().parent
-EXPERIMENT_NAME = "network_grid"
+SUITES = {"grid": "network_grid", "telemetry": "network_telemetry"}
+"""Suites of trials and the default name of their experiment folder."""
 
 
 def network_grid(config: dict):
@@ -42,7 +44,7 @@ def run_grid(args: argparse.Namespace):
     """Run the whole grid with Ray Tune and save the results."""
     import ray  # noqa: PLC0415 (Ray is needed only for the grid)
     from ray import tune  # noqa: PLC0415
-    from search_space import search_space  # noqa: PLC0415 (imports Ray)
+    from search_space import search_space, telemetry_space  # noqa: PLC0415 (Ray)
 
     # The worker processes import `experiment` from this folder
     ray.init(
@@ -52,7 +54,9 @@ def run_grid(args: argparse.Namespace):
 
     tuner = tune.Tuner(
         tune.with_resources(network_grid, {"cpu": args.cpus_per_trial}),
-        param_space=search_space,
+        param_space=telemetry_space if args.suite == "telemetry" else search_space,
+        # Limit on the trials running together (0: one per `cpus_per_trial` CPUs)
+        tune_config=tune.TuneConfig(max_concurrent_trials=args.max_concurrent or None),
         run_config=tune.RunConfig(
             name=args.name, storage_path=str(Path(args.storage).resolve())
         ),
@@ -70,7 +74,7 @@ def run_grid(args: argparse.Namespace):
 
 
 def run_smoke():
-    """Run one small trial per topology, without Ray, to check the setup."""
+    """Run one small trial per topology, and one with telemetry, without Ray."""
     config = {
         "routers": 64,
         "load": 0.5,
@@ -95,6 +99,16 @@ def run_smoke():
                 f"utilization offered {metrics['offered_util_max']:.2f} / "
                 f"measured {metrics['util_max']:.2f} (max)"
             )
+        metrics = run_trial(
+            {**config, "topology": "scale_free", "telemetry": "json"},
+            Path(tmp) / "telemetry",
+        )
+        print(
+            f"  telemetry: {metrics['sim_time_s']:.2f} s, "
+            f"{metrics['telemetry_rows']} rows in "
+            f"{metrics['metric_time_s'] * 1000:.1f} ms, "
+            f"{metrics['report_mb']:.2f} MB written (JSON)"
+        )
 
 
 def parse_args() -> argparse.Namespace:
@@ -110,11 +124,28 @@ def parse_args() -> argparse.Namespace:
         "--cpus-per-trial", type=float, default=1, help="CPUs reserved for each trial"
     )
     parser.add_argument(
+        "--max-concurrent",
+        type=int,
+        default=0,
+        help="maximum number of trials running together (default: no limit beyond "
+        "the CPUs); lower it if the machine runs out of memory",
+    )
+    parser.add_argument(
         "--storage",
         default=str(get_default_sim_path() / "ray"),
         help="folder where Ray Tune stores the experiment",
     )
-    parser.add_argument("--name", default=EXPERIMENT_NAME, help="experiment name")
+    parser.add_argument(
+        "--suite",
+        choices=list(SUITES),
+        default="grid",
+        help="grid: the main grid; telemetry: the cost of the per-hop telemetry",
+    )
+    parser.add_argument(
+        "--name",
+        default=None,
+        help="experiment name (default: network_grid or network_telemetry)",
+    )
     parser.add_argument(
         "--smoke", action="store_true", help="run a quick check without Ray"
     )
@@ -123,6 +154,7 @@ def parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     arguments = parse_args()
+    arguments.name = arguments.name or SUITES[arguments.suite]
     if arguments.smoke:
         run_smoke()
     else:
