@@ -9,6 +9,7 @@ Usage::
 
     python main.py                     # local Ray instance, all the cores
     python main.py --address auto      # existing Ray cluster
+    python main.py --suite pilot       # one seed: where the network saturates
     python main.py --suite telemetry --max-concurrent 3   # cost of the telemetry
     python main.py --smoke             # small trials without Ray, to check the setup
 """
@@ -28,7 +29,11 @@ from experiment import (
 from eclypse.utils.defaults import get_default_sim_path
 
 HERE = Path(__file__).resolve().parent
-SUITES = {"grid": "network_grid", "telemetry": "network_telemetry"}
+SUITES = {
+    "grid": "network_grid_core",
+    "pilot": "network_pilot",
+    "telemetry": "network_telemetry",
+}
 """Suites of trials and the default name of their experiment folder."""
 
 
@@ -44,7 +49,13 @@ def run_grid(args: argparse.Namespace):
     """Run the whole grid with Ray Tune and save the results."""
     import ray  # noqa: PLC0415 (Ray is needed only for the grid)
     from ray import tune  # noqa: PLC0415
-    from search_space import search_space, telemetry_space  # noqa: PLC0415 (Ray)
+    from search_space import (  # noqa: PLC0415 (imports Ray)
+        pilot_space,
+        search_space,
+        telemetry_space,
+    )
+
+    spaces = {"grid": search_space, "pilot": pilot_space, "telemetry": telemetry_space}
 
     # The worker processes import `experiment` from this folder
     ray.init(
@@ -54,7 +65,7 @@ def run_grid(args: argparse.Namespace):
 
     tuner = tune.Tuner(
         tune.with_resources(network_grid, {"cpu": args.cpus_per_trial}),
-        param_space=telemetry_space if args.suite == "telemetry" else search_space,
+        param_space=spaces[args.suite],
         # Limit on the trials running together (0: one per `cpus_per_trial` CPUs)
         tune_config=tune.TuneConfig(max_concurrent_trials=args.max_concurrent or None),
         run_config=tune.RunConfig(
@@ -84,7 +95,8 @@ def run_smoke():
         "steps": 20,
         "step_duration_s": 0.01,
         "warmup_steps": 5,
-        "queue_margin": 1.5,
+        "queue_margin": 1.0,
+        "host_bandwidth_mbps": 1000.0,
         "ba_m": 2,
         "er_degree_factor": 1.5,
         "telemetry": False,
@@ -97,7 +109,8 @@ def run_smoke():
                 f"{metrics['n_hosts']} hosts, {metrics['sim_time_s']:.2f} s, "
                 f"{metrics['delivered']}/{metrics['generated']} packets delivered, "
                 f"utilization offered {metrics['offered_util_max']:.2f} / "
-                f"measured {metrics['util_max']:.2f} (max)"
+                f"measured {metrics['util_max']:.2f} (max), busiest link "
+                f"{'access' if metrics['busiest_is_access'] else 'core'}"
             )
         metrics = run_trial(
             {**config, "topology": "scale_free", "telemetry": "json"},
@@ -139,12 +152,14 @@ def parse_args() -> argparse.Namespace:
         "--suite",
         choices=list(SUITES),
         default="grid",
-        help="grid: the main grid; telemetry: the cost of the per-hop telemetry",
+        help="grid: the main grid; pilot: one seed and finer loads, to check where "
+        "the network saturates; telemetry: the cost of the per-hop telemetry",
     )
     parser.add_argument(
         "--name",
         default=None,
-        help="experiment name (default: network_grid or network_telemetry)",
+        help="experiment name (default: network_grid_core, network_pilot or "
+        "network_telemetry)",
     )
     parser.add_argument(
         "--smoke", action="store_true", help="run a quick check without Ray"

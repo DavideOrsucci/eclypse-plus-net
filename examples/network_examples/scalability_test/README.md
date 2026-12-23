@@ -27,6 +27,7 @@ Then, from this folder:
 
 ```bash
 uv run python main.py --smoke             # quick check, without Ray
+uv run python main.py --suite pilot       # one seed: where the network saturates
 uv run python main.py                     # whole grid on a local Ray instance
 uv run python main.py --address auto      # whole grid on an existing Ray cluster
 uv run python main.py --suite telemetry --max-concurrent 3   # cost of the telemetry
@@ -35,9 +36,14 @@ uv run python main.py --suite telemetry --max-concurrent 3   # cost of the telem
 Options: `--cpus-per-trial` (CPUs reserved for each trial, default 1),
 `--max-concurrent` (maximum number of trials running together, default no limit beyond
 the CPUs), `--storage`
-(where Ray Tune stores the experiment, default `~/eclypse-sim/ray`), `--suite` (`grid`
-or `telemetry`) and `--name` (experiment name, default `network_grid` or
-`network_telemetry`).
+(where Ray Tune stores the experiment, default `~/eclypse-sim/ray`), `--suite` (`grid`,
+`pilot` or `telemetry`) and `--name` (experiment name, default `network_grid_core`,
+`network_pilot` or `network_telemetry`).
+
+The grid (`search_space` in `search_space.py`) has 100 flows, access links of 1 Gbps,
+3 topologies, 3 sizes, 6 loads, 2 queue sizes and 10 seeds: 1080 trials. The pilot
+(`pilot_space`) has the same networks with one seed and 9 loads from 0.1 to 1.5 (162
+trials), to check where and when the network saturates before running the grid.
 
 ## Load and queues
 
@@ -51,17 +57,21 @@ loads of a network differ only in the rate. Without `load`, the configuration ma
 `packets_per_step` instead, split evenly among the flows, as in the earlier version of
 the grid.
 
-In all the topologies the links between a host and its router are 100 Mbps, while the
-links between routers are 1 Gbps (from 1 to 100 Gbps in the Internet AS graph), so the
-busiest link is often the access link of a host with several flows: the metric
-`busiest_is_access` says which kind it is.
+The links between a host and its router have the bandwidth `host_bandwidth_mbps`: 1 Gbps
+in the grid, as the links between routers of the Barabási–Albert and Erdős–Rényi
+networks (from 1 to 100 Gbps in the Internet AS graph), so that the flows can saturate
+the core links they share; the builders default to 100 Mbps, used in the earlier runs.
+The busiest link can be an access link or a core link: `offered_util_max_access` and
+`offered_util_max_core` give the offered utilization of the busiest link of each kind,
+`util_max_access` and `util_max_core` the measured one.
 
 The packets of a step reach a link together, at the start of the step, so a queue
 smaller than the traffic of a step drops packets even when the link is not saturated.
 With `queue_margin`, every queue holds `queue_margin` times the packets its link
-transmits in a step: with steps of 10 ms, packets of 1500 bytes and a margin of 1.5,
-125 packets on a 100 Mbps link and 1250 on a 1 Gbps link. Without `queue_margin`, all
-the queues have the size `max_queue_size`.
+transmits in a step, `bandwidth (bit/s) * step_duration_s / (packet size * 8)`: with
+steps of 10 ms and packets of 1500 bytes, 833 packets on a 1 Gbps link and 83 on a
+100 Mbps link for a margin of 1. The grid compares margins of 1 and 2. Without
+`queue_margin`, all the queues have the size `max_queue_size`.
 
 ## Outputs
 
@@ -80,7 +90,8 @@ The metrics of a trial are:
 - **offered traffic**: `rate_per_flow` and `offered_packets_per_step` (packets
   generated per step, on average), `offered_util_max` (equal to `load`) and
   `offered_util_mean` (over the links that carry flows), `busiest_is_access`,
-  `loaded_links` (links that carry flows), `max_flows_per_link`;
+  `offered_util_max_access` and `offered_util_max_core` (busiest access and core link),
+  `loaded_links` (links that carry flows), `loaded_core_links`, `max_flows_per_link`;
 - **execution time**: `build_time_s` (network and application), `sim_time_s`
   (simulation), `routing_time_s` and `routing_first_step_s` (time spent in the routing
   event; the first step also builds the forwarding tables), `hops` (simulated hops),
@@ -93,8 +104,10 @@ The metrics of a trial are:
   (end-to-end, from generation to arrival) and `path_hops_mean`;
 - **measured utilization** of the links that carry flows, from the packets they accept
   after the first `warmup_steps` steps: `util_max`, `util_mean`, `util_p95`, and
-  `links_above_90` (share of these links above 90%). Above saturation the measured
-  utilization stays close to 1, and the excess traffic is dropped.
+  `links_above_90` (share of these links above 90%), `util_max_access`,
+  `util_max_core` and `core_links_above_90` (the same for the core links only). Above
+  saturation the measured utilization stays close to 1, and the excess traffic is
+  dropped.
 
 The per-hop telemetry of `RoutingMetric` is not written by default, since it produces
 one row per hop; set `"telemetry"` in `search_space.py` to `True` (CSV) or to a format

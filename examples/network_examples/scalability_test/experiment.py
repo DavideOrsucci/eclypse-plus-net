@@ -69,7 +69,9 @@ def build_network(config: dict) -> Network:
 
     Args:
         config (dict): The trial configuration. It uses ``topology``, ``routers``,
-            ``seed``, ``max_queue_size``, ``ba_m`` and ``er_degree_factor``.
+            ``seed``, ``max_queue_size``, ``host_bandwidth_mbps`` (bandwidth of the
+            links between a host and its router, 100 Mbps if missing), ``ba_m`` and
+            ``er_degree_factor``.
 
     Returns:
         Network: The generated network. Internet AS graphs have hosts on their
@@ -80,16 +82,18 @@ def build_network(config: dict) -> Network:
         ValueError: If the topology is not one of :data:`TOPOLOGIES`.
     """
     topology, n, seed = config["topology"], config["routers"], config["seed"]
-    queue = config.get("max_queue_size", 100)
+    common = {
+        "max_queue_size": config.get("max_queue_size", 100),
+        "host_bandwidth_mbps": config.get("host_bandwidth_mbps", 100.0),
+        "seed": seed,
+    }
     if topology == "internet_as":
-        return get_network_internet_as(n, max_queue_size=queue, seed=seed)
+        return get_network_internet_as(n, **common)
     if topology == "scale_free":
-        return get_network_scale_free(
-            n, config["ba_m"], max_queue_size=queue, seed=seed
-        )
+        return get_network_scale_free(n, config["ba_m"], **common)
     if topology == "random":
         p = min(1.0, config["er_degree_factor"] * math.log(n) / n)
-        return get_network_random(n, p, max_queue_size=queue, seed=seed)
+        return get_network_random(n, p, **common)
     raise ValueError(f"Unknown topology {topology!r}; expected one of {TOPOLOGIES}.")
 
 
@@ -463,6 +467,13 @@ def run_trial(config: dict, output_dir: Path) -> dict:
     queues = [
         attrs.get("max_queue_size", np.inf) for _, _, attrs in net.edges(data=True)
     ]
+    # Access links (between a host and its router) and core links (between routers)
+    host_set = set(net.hosts)
+    access = np.array([u in host_set or v in host_set for u, v in loaded], dtype=bool)
+    core = ~access
+
+    def part(values: np.ndarray, mask: np.ndarray, fn) -> float:
+        return stat(values[mask], fn)
 
     return {
         # Network
@@ -481,7 +492,10 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         "offered_util_max": stat(offered, np.max),
         "offered_util_mean": stat(offered, np.mean),
         "busiest_is_access": traffic["busiest_is_access"],
+        "offered_util_max_access": part(offered, access, np.max),
+        "offered_util_max_core": part(offered, core, np.max),
         "loaded_links": len(loaded),
+        "loaded_core_links": int(core.sum()),
         "max_flows_per_link": max(traffic["on_link"].values(), default=0),
         # Execution time
         "build_time_s": build_time,
@@ -515,5 +529,10 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         "util_p95": stat(measured, lambda v: np.nanpercentile(v, 95)),
         "links_above_90": float(np.mean(measured > HIGH_UTILIZATION))
         if len(measured)
+        else 0.0,
+        "util_max_access": part(measured, access, np.nanmax),
+        "util_max_core": part(measured, core, np.nanmax),
+        "core_links_above_90": float(np.mean(measured[core] > HIGH_UTILIZATION))
+        if core.any()
         else 0.0,
     }
