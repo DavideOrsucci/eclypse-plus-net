@@ -25,12 +25,11 @@ import shutil
 import time
 from pathlib import Path
 from collections import Counter
-from itertools import compress, pairwise
+from itertools import compress
 from typing import TYPE_CHECKING
 
 import networkx as nx
 import numpy as np
-import rustworkx as rx  # type: ignore
 
 from eclypse.builders.network import (
     get_network_internet_as,
@@ -43,7 +42,6 @@ from eclypse.network import (
     RoutingEvent,
     RoutingMetric,
 )
-from eclypse.network.paths import to_rustworkx
 from eclypse.placement.strategies import StaticStrategy
 from eclypse.report.metrics import application
 from eclypse.simulation import (
@@ -168,31 +166,37 @@ def choose_flows(hosts: list[str], config: dict) -> list[tuple[str, str]]:
 
 def flows_per_link(
     net: Network, pairs: list[tuple[str, str]]
-) -> Counter[tuple[str, str]]:
-    """Count the flows that cross each link along their minimum-cost path.
+) -> tuple[Counter[tuple[str, str]], float]:
+    """Count the flows that cross each link along the paths of the simulation.
 
-    Paths are computed as in the forwarding tables: Dijkstra on the ``cost``
-    attribute of the links (inverse of the bandwidth). Equal-cost paths may be
-    broken differently, so the measured utilization is reported as well.
+    Each flow is followed hop by hop with :meth:`Network.next_hop`, which reads the
+    forwarding tables used by the routing, so the paths are exactly those of the
+    simulation, also where several paths have the same cost. The tables are built
+    here, before the simulation; their time is returned apart. They stay valid in
+    the simulation, since the topology does not change.
 
     Args:
         net (Network): The network.
         pairs (list[tuple[str, str]]): The (source, destination) of every flow.
 
     Returns:
-        Counter[tuple[str, str]]: The number of flows on each link ``(u, v)``.
+        tuple[Counter[tuple[str, str]], float]: The number of flows on each link
+            ``(u, v)``, and the time spent building the forwarding tables (s).
     """
-    rx_graph, node_to_rx, rx_to_node = to_rustworkx(net)
-    by_source: dict[str, list[str]] = {}
-    for src, dst in pairs:
-        by_source.setdefault(src, []).append(dst)
+    start = time.perf_counter()
+    net.ensure_routing_tables()
+    tables_time = time.perf_counter() - start
+
     counts: Counter[tuple[str, str]] = Counter()
-    for src, destinations in by_source.items():
-        paths = rx.dijkstra_shortest_paths(rx_graph, node_to_rx[src], weight_fn=float)
-        for dst in destinations:
-            path = [rx_to_node[i] for i in paths[node_to_rx[dst]]]
-            counts.update(pairwise(path))
-    return counts
+    for src, dst in pairs:
+        node = src
+        while node != dst:
+            nxt = net.next_hop(node, dst)
+            if nxt is None:  # unreachable: not expected among reachable hosts
+                break
+            counts[(node, nxt)] += 1
+            node = nxt
+    return counts, tables_time
 
 
 def build_application(net: Network, hosts: list[str], config: dict):
@@ -223,7 +227,7 @@ def build_application(net: Network, hosts: list[str], config: dict):
         mapping[f"svc_{host}"] = host
 
     pairs = choose_flows(hosts, config)
-    on_link = flows_per_link(net, pairs)
+    on_link, tables_time = flows_per_link(net, pairs)
     capacity = {
         (u, v): packets_per_step_capacity(net.edges[u, v], config) for u, v in on_link
     }
@@ -251,6 +255,7 @@ def build_application(net: Network, hosts: list[str], config: dict):
         "offered": offered,
         "on_link": on_link,
         "busiest_is_access": busiest[0] in host_set or busiest[1] in host_set,
+        "tables_time": tables_time,
     }
     return app, mapping, traffic
 
@@ -502,6 +507,8 @@ def run_trial(config: dict, output_dir: Path) -> dict:
         "sim_time_s": sim_time,
         "routing_time_s": sum(routing.durations),
         "routing_first_step_s": routing.durations[0] if routing.durations else 0.0,
+        # The forwarding tables are built before the simulation (in build_time_s)
+        "tables_build_s": traffic["tables_time"],
         "measure_time_s": routing.measure_time,
         # Telemetry (RoutingMetric), if enabled
         "telemetry_format": report_format or "none",

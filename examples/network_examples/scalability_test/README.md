@@ -13,6 +13,7 @@ the cores of a machine or on a Ray cluster.
 | `main.py` | Runs the grid with Ray Tune and saves `results.csv` |
 | `merge_results.py` | Rebuilds `results.csv` from the trial folders, e.g. after an interrupted run |
 | `analyse.ipynb` | Charts of the results |
+| `recompute_load.py` | Adds the true offered load to the results of runs made before the fix of the load (see below) |
 | `analyse_telemetry.ipynb` | Cost of the per-hop telemetry (`--suite telemetry`) |
 
 ## Running
@@ -50,7 +51,8 @@ trials), to check where and when the network saturates before running the grid.
 
 The load of a trial is `load`, the **offered utilization of the busiest link**. Before
 the simulation, the `flows` random pairs of hosts are routed along the minimum-cost
-paths used by the forwarding tables, and all the flows get the same rate, chosen so
+paths of the forwarding tables of `Network` (followed with `next_hop`, so exactly the
+paths of the simulation), and all the flows get the same rate, chosen so
 that the busiest link receives `load` times the packets it can transmit in a step
 (`bandwidth * step_duration_s / packet size`). With `load` above 1 that link is
 overloaded and drops packets. The same seed gives the same flows at every load, so the
@@ -74,6 +76,27 @@ steps of 10 ms and packets of 1500 bytes, 833 packets on a 1 Gbps link and 83 on
 100 Mbps link for a margin of 1. The grid compares margins of 1 and 2. Without
 `queue_margin`, all the queues have the size `max_queue_size`.
 
+## Earlier runs and the true load
+
+Before the forwarding tables were used to choose the traffic, the paths of the flows
+were computed apart, with a Dijkstra on the same link costs. Where several paths have
+the same cost, mostly around the hubs of the Barabási–Albert networks, the simulation
+could use other paths, and the busiest link then received more than `load` (up to
+about 25% more at 512 routers). The measurements of those runs are right; only `load`
+is not the true offered utilization. `recompute_load.py` rebuilds the network and the
+flows of every trial from its seed, follows them with the forwarding tables and adds
+`true_util_max`, `true_util_max_core`, `true_util_max_access`,
+`true_max_flows_per_link` and `true_busiest_is_access` to `results.csv` (keeping the
+original as `results.csv.bak`); nothing is simulated again, and the networks shared by
+several trials are rebuilt once:
+
+```bash
+uv run python recompute_load.py                                    # network_grid_core
+uv run python recompute_load.py ~/eclypse-sim/ray/network_pilot/results.csv
+```
+
+The section "True offered load" of `analyse.ipynb` compares the two loads.
+
 ## Outputs
 
 Ray Tune creates one folder per trial in `<storage>/<name>/`, with the configuration of
@@ -95,7 +118,10 @@ The metrics of a trial are:
   `loaded_links` (links that carry flows), `loaded_core_links`, `max_flows_per_link`;
 - **execution time**: `build_time_s` (network and application), `sim_time_s`
   (simulation), `routing_time_s` and `routing_first_step_s` (time spent in the routing
-  event; the first step also builds the forwarding tables), `hops` (simulated hops),
+  event), `tables_build_s` (time to build the forwarding tables, before the
+  simulation and included in `build_time_s`; in runs made before the fix of the load
+  the tables were built in the first step, so `routing_first_step_s` included them),
+  `hops` (simulated hops),
   `hops_per_s` (hops per second of routing time, first step excluded),
   `measure_time_s` (time spent counting the link traffic, excluded from
   `sim_time_s`);
