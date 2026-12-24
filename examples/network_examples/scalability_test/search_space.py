@@ -16,7 +16,7 @@ search_space = {
     "routers": tune.grid_search([128, 256, 512]),
     # Offered utilization of the most loaded link: the rate of the flows is chosen
     # so that this link receives `load` times the packets it can transmit in a step
-    "load": tune.grid_search([0.25, 0.5, 0.75, 0.9, 1.0, 1.2]),
+    "load": tune.grid_search([0.25, 0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5]),
     # Each queue holds `queue_margin` times the packets its link transmits in a step
     # (bandwidth * step duration / packet size): once and twice that
     "queue_margin": tune.grid_search([1.0, 2.0]),

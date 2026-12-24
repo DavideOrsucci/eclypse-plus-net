@@ -41,7 +41,8 @@ the CPUs), `--storage`
 `network_pilot` or `network_telemetry`).
 
 The grid (`search_space` in `search_space.py`) has 100 flows, access links of 1 Gbps,
-3 topologies, 3 sizes, 6 loads, 2 queue sizes and 10 seeds: 1080 trials. The pilot
+3 topologies, 3 sizes, 8 loads (from 0.25 to 1.5), 2 queue sizes and 10 seeds: 1440
+trials. The pilot
 (`pilot_space`) has the same networks with one seed and 9 loads from 0.1 to 1.5 (162
 trials), to check where and when the network saturates before running the grid.
 
