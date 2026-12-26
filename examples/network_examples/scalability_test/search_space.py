@@ -48,21 +48,19 @@ pilot_space = {
     "seed": tune.grid_search([3997]),
 }
 
-# Cost of the telemetry (`main.py --suite telemetry`): a subset of the earlier grid
-# (1000 flows, access links of 100 Mbps, queues of 1.5 steps), each trial run without
-# telemetry and with the telemetry written as JSON. The difference in execution time
-# with the trial without telemetry is the cost of `RoutingMetric` and of writing its
-# rows. The reports are deleted after measuring their size, since a heavy trial writes
-# hundreds of megabytes.
+# Cost of the telemetry (`main.py --suite telemetry`): trials of the grid (same
+# traffic, links and queues) on the Barabasi-Albert networks, three of its loads and
+# its first five seeds, each run without telemetry and with the telemetry written as
+# JSON. The difference in execution time with the trial without telemetry is the cost
+# of `RoutingMetric` and of writing its rows. The reports are deleted after measuring
+# their size, since a heavy trial writes more than a gigabyte.
 telemetry_space = {
     **search_space,
     "topology": "scale_free",
     "routers": tune.grid_search([128, 256, 512]),
-    "load": tune.grid_search([0.25, 0.75, 1.2]),
-    "seed": tune.grid_search([3997, 151195, 300425, 42, 1234]),
-    "flows": 1000,
-    "host_bandwidth_mbps": 100.0,
-    "queue_margin": 1.5,
+    "load": tune.grid_search([0.25, 0.75, 1.25]),
+    "queue_margin": 1.0,
+    "seed": tune.grid_search(SEEDS[:5]),
     "telemetry": tune.grid_search([False, "json"]),
     "keep_reports": False,
 }

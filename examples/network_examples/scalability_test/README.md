@@ -30,7 +30,7 @@ uv run python main.py --smoke             # quick check, without Ray
 uv run python main.py --suite pilot       # one seed: where the network saturates
 uv run python main.py                     # whole grid on a local Ray instance
 uv run python main.py --address auto      # whole grid on an existing Ray cluster
-uv run python main.py --suite telemetry --max-concurrent 3   # cost of the telemetry
+uv run python main.py --suite telemetry --max-concurrent 2   # cost of the telemetry
 ```
 
 Options: `--cpus-per-trial` (CPUs reserved for each trial, default 1),
@@ -125,18 +125,18 @@ the files are deleted after measuring their size.
 
 ## Cost of the telemetry
 
-`main.py --suite telemetry` runs a subset of the grid (`telemetry_space` in
-`search_space.py`: Barabási–Albert, 128, 256 and 512 routers, loads 0.25, 0.75 and
-1.2, five seeds) without telemetry and with the telemetry written as JSON: 90 trials,
+`main.py --suite telemetry` runs a subset of the grid, with the same traffic, links and
+queues (`telemetry_space` in `search_space.py`: Barabási–Albert, 128, 256 and 512
+routers, loads 0.25, 0.75 and 1.25, queues of one step, the first five seeds), without telemetry and with the telemetry written as JSON: 90 trials,
 saved in `~/eclypse-sim/ray/network_telemetry/results.csv` and analysed in
 `analyse_telemetry.ipynb`. The time spent in `RoutingMetric` is measured directly;
 the time spent writing its rows, done by the asynchronous reporters of ECLYPSE, is the
 difference in execution time with the same trial without telemetry. At 512 routers
-and load 1.2 a trial reports about 8 million rows, about 770 MB of files, so the
-reports are deleted after measuring their size. A trial with the JSON telemetry at 512
-routers takes up to about 3 GB of memory while the reporter of ECLYPSE writes its
-rows: limit the trials running together with `--max-concurrent` (for example 3 on a
-machine with 12 GB), which also keeps the writes of different trials from slowing each
+and load 1.25 a trial simulates about 12 million hops, so it reports about 12 million
+rows, more than 1 GB of files; the reports are deleted after measuring their size. A
+trial with the JSON telemetry at 512 routers can take 4–5 GB of memory while the
+reporter of ECLYPSE writes its rows: limit the trials running together with
+`--max-concurrent` (for example 2 on a machine with 12 GB), which also keeps the writes of different trials from slowing each
 other down.
 
 ECLYPSE writes the rows of `RoutingMetric` (one list per column) as one line per column
