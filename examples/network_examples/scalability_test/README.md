@@ -13,7 +13,6 @@ the cores of a machine or on a Ray cluster.
 | `main.py` | Runs the grid with Ray Tune and saves `results.csv` |
 | `merge_results.py` | Rebuilds `results.csv` from the trial folders, e.g. after an interrupted run |
 | `analyse.ipynb` | Charts of the results |
-| `recompute_load.py` | Adds the true offered load to the results of runs made before the fix of the load (see below) |
 | `analyse_telemetry.ipynb` | Cost of the per-hop telemetry (`--suite telemetry`) |
 
 ## Running
@@ -76,27 +75,8 @@ steps of 10 ms and packets of 1500 bytes, 833 packets on a 1 Gbps link and 83 on
 100 Mbps link for a margin of 1. The grid compares margins of 1 and 2. Without
 `queue_margin`, all the queues have the size `max_queue_size`.
 
-## Earlier runs and the true load
-
-Before the forwarding tables were used to choose the traffic, the paths of the flows
-were computed apart, with a Dijkstra on the same link costs. Where several paths have
-the same cost, mostly around the hubs of the Barabási–Albert networks, the simulation
-could use other paths, and the busiest link then received more than `load` (up to
-about 25% more at 512 routers). The measurements of those runs are right; only `load`
-is not the true offered utilization. `recompute_load.py` rebuilds the network and the
-flows of every trial from its seed, follows them with the forwarding tables and adds
-`true_util_max`, `true_util_max_core`, `true_util_max_access`,
-`true_max_flows_per_link` and `true_busiest_is_access` to `results.csv` (keeping the
-original as `results.csv.bak`); nothing is simulated again, and the networks shared by
-several trials are rebuilt once:
-
-```bash
-uv run python recompute_load.py                                    # network_grid_core
-uv run python recompute_load.py ~/eclypse-sim/ray/network_pilot/results.csv
-```
-
-The section "Check of the offered load" of `analyse.ipynb` checks, in every run, that
-the busiest link measures `load` up to 1, and for those runs also compares the two loads.
+The section "Check of the offered load" of `analyse.ipynb` checks that in every trial
+with `load` up to 1 the busiest link measures a utilization equal to `load`.
 
 ## Outputs
 
@@ -120,8 +100,7 @@ The metrics of a trial are:
 - **execution time**: `build_time_s` (network and application), `sim_time_s`
   (simulation), `routing_time_s` and `routing_first_step_s` (time spent in the routing
   event), `tables_build_s` (time to build the forwarding tables, before the
-  simulation and included in `build_time_s`; in runs made before the fix of the load
-  the tables were built in the first step, so `routing_first_step_s` included them),
+  simulation and included in `build_time_s`),
   `hops` (simulated hops),
   `hops_per_s` (hops per second of routing time, first step excluded),
   `measure_time_s` (time spent counting the link traffic, excluded from
