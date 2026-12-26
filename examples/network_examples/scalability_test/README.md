@@ -95,7 +95,8 @@ uv run python recompute_load.py                                    # network_gri
 uv run python recompute_load.py ~/eclypse-sim/ray/network_pilot/results.csv
 ```
 
-The section "True offered load" of `analyse.ipynb` compares the two loads.
+The section "Check of the offered load" of `analyse.ipynb` checks, in every run, that
+the busiest link measures `load` up to 1, and for those runs also compares the two loads.
 
 ## Outputs
 
