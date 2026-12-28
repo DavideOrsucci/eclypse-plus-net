@@ -15,6 +15,7 @@ each in a new process, so that their times are not affected by one another.
 Usage::
 
     python main.py --ns3 ~/ns-3-dev            # whole grid
+    python main.py --ns3 ~/ns-3-dev --resume   # go on with an interrupted run
     python main.py --ns3 ~/ns-3-dev --smoke    # one small trial per topology
 """
 
@@ -44,12 +45,15 @@ from scenario import (
 
 from eclypse.utils.defaults import get_default_sim_path
 
+SEEDS = [3997, 151195, 300425, 42, 1234, 2718, 31415, 57721, 141421, 161803]
+"""Seeds of the scenarios: the same ten seeds as the other experiments."""
+
 GRID = {
     "topology": list(TOPOLOGIES),
     "routers": [16, 32, 64, 128],
     "step_duration_s": [1e-2, 1e-3, 1e-4],
     "packets_per_s": [20_000, 200_000],
-    "seed": [3997],
+    "seed": SEEDS,
 }
 """Varied parameters: every combination is one trial."""
 
@@ -230,21 +234,34 @@ def main(args: argparse.Namespace):
     ]
     print(f"{len(configs)} trials; ns-3 program {executable}; results in {output}")
 
-    results = []
+    results: list[dict] = []
+    if args.resume and (output / "results.csv").exists():
+        # Keep the trials already in results.csv and run only the others
+        with (output / "results.csv").open(newline="") as f:
+            results = list(csv.DictReader(f))
+        # Values read from the CSV are strings; trial_name formats the step as a float
+        done = {
+            trial_name({**row, "step_duration_s": float(row["step_duration_s"])})
+            for row in results
+        }
+        configs = [c for c in configs if trial_name(c) not in done]
+        print(f"Resuming: {len(results)} trials already done, {len(configs)} to run")
+    total = len(results) + len(configs)
+
     start = time.perf_counter()
     # One process per trial, one trial at a time: comparable execution times
     with ProcessPoolExecutor(1, max_tasks_per_child=1) as pool:
         futures = {pool.submit(run_trial, c, output, executable): c for c in configs}
-        for i, future in enumerate(as_completed(futures), 1):
+        for i, future in enumerate(as_completed(futures), len(results) + 1):
             name = trial_name(futures[future])
             try:
                 row = future.result()
             except Exception as e:  # report the failure and go on
-                print(f"[{i}/{len(configs)}] {name} failed: {type(e).__name__}: {e}")
+                print(f"[{i}/{total}] {name} failed: {type(e).__name__}: {e}")
                 continue
             results.append(row)
             print(
-                f"[{i}/{len(configs)}] {name}: "
+                f"[{i}/{total}] {name}: "
                 f"ECLYPSE {row['eclypse_sim_time_s']:.2f} s, "
                 f"ns-3 {row['ns3_run_time_s']:.2f} s, latency difference "
                 f"{row['latency_absdiff_mean_ms']:.3f} ms on average"
@@ -270,6 +287,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--step-duration-s", nargs="+", type=float)
     parser.add_argument("--packets-per-s", nargs="+", type=int)
     parser.add_argument("--seed", nargs="+", type=int)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep the trials already in results.csv and run only the others",
+    )
     parser.add_argument(
         "--smoke", action="store_true", help="one small trial per topology"
     )

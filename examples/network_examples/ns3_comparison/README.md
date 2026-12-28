@@ -59,8 +59,9 @@ The `release` profile is needed for meaningful execution times. After changing
 From this folder:
 
 ```bash
-uv run python main.py --ns3 ~/ns-3-dev --smoke   # quick check: 16 routers
-uv run python main.py --ns3 ~/ns-3-dev           # whole grid
+uv run python main.py --ns3 ~/ns-3-dev --smoke    # quick check: 16 routers
+uv run python main.py --ns3 ~/ns-3-dev            # whole grid
+uv run python main.py --ns3 ~/ns-3-dev --resume   # go on with an interrupted run
 uv run python main.py --ns3 ~/ns-3-dev --routers 16 32 --step-duration-s 0.001
 ```
 
@@ -68,6 +69,12 @@ Options: `--output` (folder of the results, default `~/eclypse-sim/ns3_compariso
 and `--topology`, `--routers`, `--step-duration-s`, `--packets-per-s`, `--seed` to
 replace the values of the grid in `main.py`. The parameters shared by all the trials
 are in `FIXED`, in `main.py`. Trials run one at a time, each in a new process.
+
+The grid has ten seeds, the same as the other experiments (`SEEDS` in `main.py`):
+3 topologies, 4 sizes, 3 step durations, 2 loads and 10 seeds, 720 trials.
+`results.csv` is saved after every trial; with `--resume`, a new run keeps the trials
+already in it and runs only the others, for example after the connection to the
+machine was lost.
 
 ## Outputs
 
