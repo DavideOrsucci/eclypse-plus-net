@@ -9,6 +9,7 @@ Polars is imported lazily so that it remains an optional dependency.
 from __future__ import annotations
 
 from importlib import import_module
+from sys import maxsize
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -19,10 +20,15 @@ from eclypse.report.backend import (
     list_parquet_parts,
     load_jsonl_rows,
 )
+from eclypse.report.backends.polars_backend import (
+    _match_any,
+    _resolve_schema_overrides,
+)
 
 if TYPE_CHECKING:
     from collections.abc import (
         Iterable,
+        Mapping,
     )
 
     from polars import LazyFrame
@@ -36,41 +42,31 @@ class PolarsLazyBackend(FrameBackend):
         to materialise a DataFrame.
     """
 
-    def __init__(self):
+    def __init__(self, *, schema_overrides: Mapping[str, Any] | None = None):
         """Initialise the polars lazy backend.
 
         Imports polars lazily to keep it as an optional dependency.
+
+        Args:
+            schema_overrides: CSV column types or their Polars names.
         """
         super().__init__(name="polars_lazy")
         self._pl = import_module("polars")
+        self._schema_overrides = _resolve_schema_overrides(self._pl, schema_overrides)
 
     def _read_csv(self, source) -> LazyFrame:
         """Read a CSV report into a polars LazyFrame."""
-        pl = self._pl
-        return self._coerce_value_column(pl.scan_csv(source))
+        # Report skips missing files when loading frames, before collecting them.
+        source.stat()
+        return self._pl.scan_csv(source, schema_overrides=self._schema_overrides)
 
     def _read_parquet(self, source) -> LazyFrame:
         """Read partitioned parquet data into a polars LazyFrame."""
-        pl = self._pl
-        return self._coerce_value_column(
-            pl.scan_parquet([str(part) for part in list_parquet_parts(source)])
-        )
+        return self._pl.scan_parquet([str(part) for part in list_parquet_parts(source)])
 
     def _read_json(self, source, report_type: str) -> LazyFrame:
         """Read JSONL report data into a polars LazyFrame."""
-        pl = self._pl
-        return self._coerce_value_column(
-            pl.DataFrame(load_jsonl_rows(source, report_type)).lazy()
-        )
-
-    def _coerce_value_column(self, lf: LazyFrame) -> LazyFrame:
-        """Cast the common ``value`` column when present."""
-        pl = self._pl
-        if "value" in lf.collect_schema():
-            return lf.with_columns(
-                pl.col("value").cast(pl.Float64, strict=False).alias("value")
-            )
-        return lf
+        return self._pl.DataFrame(load_jsonl_rows(source, report_type)).lazy()
 
     def is_empty(self, df: LazyFrame) -> bool:
         """Return whether the LazyFrame is empty.
@@ -132,7 +128,11 @@ class PolarsLazyBackend(FrameBackend):
     ) -> LazyFrame:
         """Filter rows where `col` is within a range and matches the given step."""
         pl = self._pl
-        expr = (pl.col(col) >= start) & (pl.col(col) <= stop)
+        if start > maxsize:
+            return df.limit(0)
+        expr = pl.col(col) >= start
+        if stop <= maxsize:
+            expr = expr & (pl.col(col) <= stop)
         if step > 1:
             expr = expr & (((pl.col(col) - start) % step) == 0)
         return df.filter(expr)
@@ -162,5 +162,4 @@ class PolarsLazyBackend(FrameBackend):
         Returns:
             A filtered LazyFrame.
         """
-        pl = self._pl
-        return df.filter(pl.col(col).is_in(list(values)))
+        return df.filter(_match_any(self._pl, col, values))
